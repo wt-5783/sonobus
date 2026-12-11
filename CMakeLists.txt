@@ -234,6 +234,17 @@ function(sono_add_custom_plugin_target target_name product_name formats is_instr
         list (APPEND PlatSourceFiles  Source/CrossPlatformUtilsLinux.cpp)
 	list ( APPEND PLAT_COMPILE_DEFS
 		JUCE_USE_MP3AUDIOFORMAT=1 )
+
+        find_library(SYSTEMD_LIB systemd)
+        find_path(SYSTEMD_SDBUS_INCLUDE_DIR systemd/sd-bus.h)
+        if (SYSTEMD_LIB AND SYSTEMD_SDBUS_INCLUDE_DIR)
+            message(STATUS "Enabling native Linux StatusNotifierItem tray (libsystemd)")
+            list (APPEND PlatSourceFiles
+                Source/LinuxSystemTray.h
+                Source/LinuxSystemTray.cpp)
+            list (APPEND HEADER_INCLUDES ${SYSTEMD_SDBUS_INCLUDE_DIR})
+            list (APPEND PLAT_COMPILE_DEFS SONOBUS_USE_LINUX_TRAY=1)
+        endif()
     endif()
 
 
@@ -612,6 +623,7 @@ function(sono_add_custom_plugin_target target_name product_name formats is_instr
             ${target_name}_SBData
 
             opus
+            $<$<AND:$<BOOL:${UNIX}>,$<NOT:$<BOOL:${APPLE}>>,$<BOOL:${SYSTEMD_LIB}>>:${SYSTEMD_LIB}>
         PUBLIC
             juce::juce_recommended_config_flags
             juce::juce_recommended_lto_flags

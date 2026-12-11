@@ -855,12 +855,14 @@ public:
        #if JUCE_IOS || JUCE_ANDROID
         setTitleBarHeight (0);
        #else
+        removeFromDesktop();
         setTitleBarButtonsRequired (DocumentWindow::minimiseButton | DocumentWindow::closeButton | DocumentWindow::maximiseButton, false);
 
         Component::addAndMakeVisible (optionsButton);
         optionsButton.addListener (this);
         optionsButton.setTriggeredOnMouseDown (true);
         setUsingNativeTitleBar(true);
+        addToDesktop();
         #endif
 
         setResizable (true, false);
@@ -985,8 +987,13 @@ public:
     }
 
     //==============================================================================
+    std::function<bool()> onCloseButtonPressed;
+
     void closeButtonPressed() override
     {
+        if (onCloseButtonPressed && onCloseButtonPressed())
+            return;
+
         pluginHolder->savePluginState();
 
         JUCEApplicationBase::getInstance()->systemRequestedQuit();

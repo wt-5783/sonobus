@@ -59,6 +59,10 @@ extern juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
 
 #include "SonobusPluginEditor.h"
 
+#if JUCE_LINUX && defined (SONOBUS_USE_LINUX_TRAY)
+#include "LinuxSystemTray.h"
+#endif
+
 #if JUCE_ANDROID
 #include "android/SonoBusActivity.h"
 
@@ -124,6 +128,11 @@ public:
     bool doInitialConnect = false;
     bool doImmediateQuit = false;
     bool doHeadless = false;
+    bool doStartHidden = false;
+    bool doShowWindow = false;
+    bool doNoTray = false;
+    bool doNewInstance = false;
+    bool bypassQuitConfirmation = false;
     String loadSetupFilename;
     String cmdlineArgUrl;
 
@@ -315,6 +324,11 @@ public:
         const String loadSetupSpec("-l|--load-setup");
         const String loadSetupSpecDesc("-l|--load-setup <setup-filename>");
 
+        const String startHiddenSpec("--start-hidden");
+        const String showWindowSpec("--show-window");
+        const String noTraySpec("--no-tray");
+        const String newInstanceSpec("--new-instance");
+
         
 
         app.addCommand ({ helpSpec, helpSpec, TRANS("Prints the list of commands"), {}, nullptr });
@@ -353,6 +367,26 @@ public:
         app.addCommand ({ headlessSpec, headlessSpecDesc,
             TRANS("If specified, no GUI will be used and the application will be run headless."),
             TRANS("You'll need to use other command-line options to connect to a group... eventually there will be an OSC remote control interface."),
+            nullptr
+        });
+
+        app.addCommand ({ startHiddenSpec, startHiddenSpec,
+            TRANS("Start hidden in the system tray without opening the main window (default when tray is available)."), {},
+            nullptr
+        });
+
+        app.addCommand ({ showWindowSpec, showWindowSpec,
+            TRANS("Show the main window immediately on launch instead of starting hidden in the tray."), {},
+            nullptr
+        });
+
+        app.addCommand ({ noTraySpec, noTraySpec,
+            TRANS("Disable system tray integration; closing the window quits the application."), {},
+            nullptr
+        });
+
+        app.addCommand ({ newInstanceSpec, newInstanceSpec,
+            TRANS("Allow starting a new standalone instance instead of activating an existing tray instance."), {},
             nullptr
         });
 
@@ -414,6 +448,22 @@ public:
         }
 
 
+        if (arglist.removeOptionIfFound(startHiddenSpec)) {
+            doStartHidden = true;
+        }
+
+        if (arglist.removeOptionIfFound(showWindowSpec)) {
+            doShowWindow = true;
+        }
+
+        if (arglist.removeOptionIfFound(noTraySpec)) {
+            doNoTray = true;
+        }
+
+        if (arglist.removeOptionIfFound(newInstanceSpec)) {
+            doNewInstance = true;
+        }
+
         if (arglist.removeOptionIfFound(headlessSpec)) {
 
             doHeadless = true;
@@ -442,6 +492,14 @@ public:
             return;
         };
 
+#if JUCE_LINUX && defined (SONOBUS_USE_LINUX_TRAY)
+        if (!doHeadless && !doNewInstance) {
+            if (LinuxSystemTray::activateExistingInstance (cmdlineArgUrl)) {
+                quit();
+                return;
+            }
+        }
+#endif
 
         if (!doHeadless) {
             mainWindow.reset (createWindow());
@@ -450,9 +508,38 @@ public:
             Desktop::getInstance().setKioskModeComponent (mainWindow.get(), false);
 #endif
 
-            mainWindow->setVisible (true);
+            bool startHidden = false;
+#if JUCE_LINUX && defined (SONOBUS_USE_LINUX_TRAY)
+            if (!doNoTray) {
+                setupLinuxTray();
+                if (linuxTray != nullptr && linuxTray->isTrayAvailable()) {
+                    startHidden = doStartHidden || (!doShowWindow && cmdlineArgUrl.isEmpty());
+                    mainWindow->onCloseButtonPressed = [this]() -> bool {
+                        if (linuxTray != nullptr && linuxTray->isTrayAvailable()) {
+                            hideMainWindowToTray();
+                            return true;
+                        }
+                        return false;
+                    };
+                }
+            }
+#endif
 
-            Desktop::getInstance().setScreenSaverEnabled(false);
+            mainWindow->setVisible (!startHidden);
+            if (startHidden) {
+                if (auto* peer = mainWindow->getPeer())
+                    peer->setVisible (false);
+            }
+            else {
+                Desktop::getInstance().setScreenSaverEnabled (false);
+            }
+
+#if JUCE_LINUX && defined (SONOBUS_USE_LINUX_TRAY)
+            if (linuxTray != nullptr) {
+                syncLinuxTrayState();
+                startTimer (1000);
+            }
+#endif
 
 
             if (auto * sonoproc = dynamic_cast<SonobusAudioProcessor*>(mainWindow->pluginHolder->processor.get())) {
@@ -669,12 +756,173 @@ public:
         DBG("setting foreground service active");
         setAndroidForegroundServiceActive(true);
         stopTimer();
+#elif JUCE_LINUX && defined (SONOBUS_USE_LINUX_TRAY)
+        syncLinuxTrayState();
 #endif
     }
+
+#if JUCE_LINUX && defined (SONOBUS_USE_LINUX_TRAY)
+    LinuxSystemTray::State buildLinuxTrayState() const
+    {
+        LinuxSystemTray::State st;
+        st.windowVisible = (mainWindow != nullptr && mainWindow->isVisible() && !mainWindow->isMinimised());
+
+        String lang = SystemStats::getEnvironmentVariable ("LANG", "");
+        if (mainWindow != nullptr && mainWindow->pluginHolder != nullptr) {
+            if (auto* sonoproc = dynamic_cast<SonobusAudioProcessor*> (mainWindow->pluginHolder->processor.get())) {
+                st.connected = sonoproc->isConnectedToServer();
+                st.groupName = sonoproc->getCurrentJoinedGroup().toStdString();
+                st.peerCount = sonoproc->getNumberRemotePeers();
+                const String overrideLang = sonoproc->getLanguageOverrideCode();
+                if (overrideLang.isNotEmpty())
+                    lang = overrideLang;
+            }
+        }
+        st.useChinese = lang.toLowerCase().startsWith ("zh");
+        return st;
+    }
+
+    void syncLinuxTrayState()
+    {
+        if (linuxTray != nullptr)
+            linuxTray->updateState (buildLinuxTrayState());
+    }
+
+    void saveStandaloneState()
+    {
+        if (mainWindow != nullptr && mainWindow->pluginHolder != nullptr) {
+            if (auto* props = mainWindow->pluginHolder->settings.get()) {
+                if (mainWindow->getWidth() > 0 && mainWindow->getHeight() > 0) {
+                    props->setValue ("windowX", mainWindow->getX());
+                    props->setValue ("windowY", mainWindow->getY());
+                    props->setValue ("windowW", mainWindow->getWidth());
+                    props->setValue ("windowH", mainWindow->getHeight());
+                }
+            }
+            mainWindow->pluginHolder->savePluginState();
+            mainWindow->pluginHolder->saveAudioDeviceState();
+        }
+        appProperties.saveIfNeeded();
+    }
+
+    void showMainWindow()
+    {
+        if (mainWindow == nullptr)
+            return;
+        if (mainWindow->isMinimised())
+            mainWindow->setMinimised (false);
+        mainWindow->setVisible (true);
+        mainWindow->toFront (true);
+        Desktop::getInstance().setScreenSaverEnabled (false);
+        syncLinuxTrayState();
+    }
+
+    void hideMainWindowToTray()
+    {
+        if (mainWindow == nullptr)
+            return;
+        saveStandaloneState();
+        mainWindow->setVisible (false);
+        Desktop::getInstance().setScreenSaverEnabled (true);
+        syncLinuxTrayState();
+    }
+
+    void toggleMainWindow()
+    {
+        if (mainWindow == nullptr)
+            return;
+        if (mainWindow->isVisible() && !mainWindow->isMinimised())
+            hideMainWindowToTray();
+        else
+            showMainWindow();
+    }
+
+    void reconnectFromTray()
+    {
+        if (mainWindow == nullptr || mainWindow->pluginHolder == nullptr)
+            return;
+
+        auto doReconnect = [this]() {
+            if (mainWindow == nullptr || mainWindow->pluginHolder == nullptr)
+                return;
+            if (auto* proc = dynamic_cast<SonobusAudioProcessor*> (mainWindow->pluginHolder->processor.get())) {
+                Array<AooServerConnectionInfo> recents;
+                proc->getRecentServerConnectionInfos (recents);
+                if (recents.size() > 0) {
+                    if (auto* editor = dynamic_cast<SonobusAudioProcessorEditor*> (mainWindow->getEditor())) {
+                        editor->connectWithInfo (recents.getReference (0), false, false);
+                    }
+                }
+                syncLinuxTrayState();
+            }
+        };
+
+        if (auto* sonoproc = dynamic_cast<SonobusAudioProcessor*> (mainWindow->pluginHolder->processor.get())) {
+            if (sonoproc->isConnectedToServer()) {
+                sonoproc->disconnectFromServer();
+                Timer::callAfterDelay (250, doReconnect);
+            }
+            else {
+                doReconnect();
+            }
+        }
+    }
+
+    void disconnectFromTray()
+    {
+        if (mainWindow == nullptr || mainWindow->pluginHolder == nullptr)
+            return;
+        if (auto* sonoproc = dynamic_cast<SonobusAudioProcessor*> (mainWindow->pluginHolder->processor.get())) {
+            sonoproc->disconnectFromServer();
+            syncLinuxTrayState();
+        }
+    }
+
+    void quitFromTray()
+    {
+        bypassQuitConfirmation = true;
+        systemRequestedQuit();
+    }
+
+    void setupLinuxTray()
+    {
+        linuxTray = std::make_unique<LinuxSystemTray>();
+
+        LinuxSystemTray::Callbacks cbs;
+        cbs.onShowWindow   = [this]() { showMainWindow(); };
+        cbs.onHideWindow   = [this]() { hideMainWindowToTray(); };
+        cbs.onToggleWindow = [this]() { toggleMainWindow(); };
+        cbs.onReconnect    = [this]() { reconnectFromTray(); };
+        cbs.onDisconnect   = [this]() { disconnectFromTray(); };
+        cbs.onQuit         = [this]() { quitFromTray(); };
+        cbs.onOpenUrl      = [this](const String& url) {
+            showMainWindow();
+            if (mainWindow != nullptr && mainWindow->pluginHolder != nullptr) {
+                if (auto* sonoproc = dynamic_cast<SonobusAudioProcessor*> (mainWindow->pluginHolder->processor.get())) {
+                    if (sonoproc->hasEditor()) {
+                        if (auto* sonoeditor = dynamic_cast<SonobusAudioProcessorEditor*> (sonoproc->createEditorIfNeeded())) {
+                            sonoeditor->handleURL (url);
+                        }
+                    }
+                }
+            }
+        };
+
+        if (! linuxTray->start (std::move (cbs), buildLinuxTrayState()))
+            linuxTray.reset();
+    }
+#endif
 
     void shutdown() override
     {
         //DBG("shutdown");
+        stopTimer();
+#if JUCE_LINUX && defined (SONOBUS_USE_LINUX_TRAY)
+        if (linuxTray != nullptr) {
+            linuxTray->stop();
+            linuxTray.reset();
+        }
+#endif
         if (mainWindow.get() != nullptr) {
             mainWindow->pluginHolder->savePluginState();
             mainWindow->pluginHolder->saveAudioDeviceState();
@@ -814,7 +1062,7 @@ public:
         appProperties.saveIfNeeded();
 
         
-        if (mainWindow.get() != nullptr) {
+        if (!bypassQuitConfirmation && mainWindow.get() != nullptr) {
             if (auto * editor = mainWindow->getEditor()) {
                 if (auto * sonoeditor = dynamic_cast<SonobusAudioProcessorEditor*>(editor)) {
                     if (!sonoeditor->requestedQuit()) {
@@ -881,6 +1129,10 @@ protected:
 
     // used only in headless mode
     std::unique_ptr<StandalonePluginHolder> pluginHolder;
+
+#if JUCE_LINUX && defined (SONOBUS_USE_LINUX_TRAY)
+    std::unique_ptr<LinuxSystemTray> linuxTray;
+#endif
 
 };
 
