@@ -2,9 +2,9 @@ name: Sync Upstream (ARM64)
 
 on:
   schedule:
-    # 每天 UTC 01:00（北京时间 09:00）自动检查上游 sonosaurus/sonobus 新版本，
-    # 比 arch-arm-repo（UTC 02:00 / 北京时间 10:00）早 1 小时完成同步与发布
-    - cron: '0 1 * * *'
+    # 上游桌面版长期未发新版，改为每月 1 日 UTC 01:00（北京时间 09:00）检查一次即可，
+    # 需要时也可随时通过 workflow_dispatch 手动触发
+    - cron: '0 1 1 * *'
   workflow_dispatch:
     inputs:
       target_tag:
