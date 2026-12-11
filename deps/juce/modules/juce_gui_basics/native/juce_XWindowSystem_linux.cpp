@@ -1131,8 +1131,87 @@ namespace DisplayHelpers
         return 96.0;
     }
 
+    // Denial exposes fractional, per-output scaling through its local control socket.
+    // Keep parsing separate so malformed/missing state can be tested independently.
+    static double getDenialScaleFromState (const var& state, const String& name)
+    {
+        const auto* outputs = state["outputs"].getArray();
+        if (outputs == nullptr)
+            return 0.0;
+
+        auto extractScale = [] (const var& output) -> double
+        {
+            if (! static_cast<bool> (output["connected"])
+                || ! static_cast<bool> (output["enabled"]))
+                return 0.0;
+
+            const auto& value = output["scale"];
+            if (! (value.isDouble() || value.isInt() || value.isInt64()))
+                return 0.0;
+
+            const auto scale = static_cast<double> (value);
+            return scale >= 0.5 && scale <= 8.0 ? scale : 0.0;
+        };
+
+        auto findByName = [&] (const String& target) -> double
+        {
+            if (target.isEmpty())
+                return 0.0;
+
+            for (const auto& output : *outputs)
+                if (output["name"].toString() == target)
+                    return extractScale (output);
+
+            return 0.0;
+        };
+
+        if (name.isNotEmpty())
+            return findByName (name);
+
+        if (const auto primaryScale = findByName (state["primary_output"].toString()); primaryScale > 0.0)
+            return primaryScale;
+
+        for (const auto& output : *outputs)
+            if (const auto scale = extractScale (output); scale > 0.0)
+                return scale;
+
+        return 0.0;
+    }
+
+    static double getDenialDisplayScale (const String& name)
+    {
+        // Never impose standalone scaling on plugin hosts or other desktops.
+        if (! JUCEApplicationBase::isStandaloneApp()
+            || SystemStats::getEnvironmentVariable ("WAYLAND_DISPLAY", {}).isEmpty()
+            || SystemStats::getEnvironmentVariable ("DENIAL_SOCKET", {}).isEmpty()
+            || ! File ("/usr/bin/denialctl").existsAsFile())
+            return 0.0;
+
+        ChildProcess process;
+        const StringArray arguments { "/usr/bin/denialctl", "--json", "outputs" };
+        if (! process.start (arguments, ChildProcess::wantStdOut))
+            return 0.0;
+
+        if (! process.waitForProcessToFinish (500))
+        {
+            process.kill();
+            return 0.0;
+        }
+
+        if (process.getExitCode() != 0)
+            return 0.0;
+
+        return getDenialScaleFromState (JSON::parse (process.readAllProcessOutput()), name);
+    }
+
     static double getDisplayScale (const String& name, double dpi)
     {
+        if (const auto scale = getDenialDisplayScale (name); scale > 0.0)
+        {
+            Logger::writeToLog ("Denial display scale (" + name + "): " + String (scale));
+            return scale;
+        }
+
         if (auto* xSettings = XWindowSystem::getInstance()->getXSettings())
         {
             auto windowScalingFactorSetting = xSettings->getSetting (XWindowSystem::getWindowScalingFactorSettingName());
@@ -2569,9 +2648,12 @@ Array<Displays::Display> XWindowSystem::findDisplays (float masterScale) const
 {
     Array<Displays::Display> displays;
     auto workAreaHints = XWindowSystemUtilities::Atoms::getIfExists (display, "_NET_WORKAREA");
+    const auto denialScale = DisplayHelpers::getDenialDisplayScale ({});
 
    #if JUCE_USE_XRANDR
-    if (workAreaHints != None)
+    // Denial XWayland does not publish _NET_WORKAREA. Output enumeration and
+    // DPI detection must not depend on an unrelated window-manager hint.
+    if (workAreaHints != None || denialScale > 0.0)
     {
         int major_opcode, first_event, first_error;
 
@@ -2583,10 +2665,13 @@ Array<Displays::Display> XWindowSystem::findDisplays (float masterScale) const
             for (int i = 0; i < numMonitors; ++i)
             {
                 auto rootWindow = X11Symbols::getInstance()->xRootWindow (display, i);
-                XWindowSystemUtilities::GetXProperty prop (display, rootWindow, workAreaHints, 0, 4, false, XA_CARDINAL);
+                if (denialScale <= 0.0)
+                {
+                    XWindowSystemUtilities::GetXProperty prop (display, rootWindow, workAreaHints, 0, 4, false, XA_CARDINAL);
 
-                if (! hasWorkAreaData (prop))
-                    continue;
+                    if (! hasWorkAreaData (prop))
+                        continue;
+                }
 
                 if (auto screens = makeDeletedPtr (X11Symbols::getInstance()->xRRGetScreenResources (display, rootWindow),
                                                    [] (XRRScreenResources* srs) { X11Symbols::getInstance()->xRRFreeScreenResources (srs); }))
