@@ -1,0 +1,46 @@
+name: Publish Release on ARM64 Tag
+
+on:
+  push:
+    tags:
+      - 'arm64-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  publish-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure GitHub Release exists for tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "Release ${TAG_NAME} already exists; skipping."
+            exit 0
+          fi
+
+          ver_rev="${TAG_NAME#arm64-v}"
+          upstream_ver="${ver_rev%-*}"
+          rev="${ver_rev##*-}"
+
+          commits=""
+          if git rev-parse --verify --quiet "refs/tags/${upstream_ver}" >/dev/null; then
+            commits="$(git log --no-merges --oneline "${upstream_ver}..HEAD" | sed 's/^/- /')"
+          fi
+
+          notes="ARM64 / Denial 桌面维护分支发布，基于上游 [sonosaurus/sonobus ${upstream_ver}](https://github.com/sonosaurus/sonobus/releases/tag/${upstream_ver})。
+
+### 维护改动（相对上游 ${upstream_ver}）
+${commits:-"- （无额外提交）"}"
+
+          gh release create "$TAG_NAME" \
+            --title "SonoBus ${upstream_ver} (ARM64 #${rev})" \
+            --notes "$notes"
