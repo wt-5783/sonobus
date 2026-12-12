@@ -1,46 +1,182 @@
-name: Publish Release on ARM64 Tag
+name: Build & Publish Multi-Arch Release (x86_64 + aarch64)
 
 on:
   push:
     tags:
       - 'arm64-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要构建并上传预编译包的标签（留空则自动选取最新 arm64-v* 标签）'
+        required: false
+        default: ''
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 jobs:
-  publish-release:
+  prepare:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      upstream_ver: ${{ steps.meta.outputs.upstream_ver }}
+      rev: ${{ steps.meta.outputs.rev }}
     steps:
-      - name: Checkout tag
+      - name: Checkout arm64 branch
         uses: actions/checkout@v4
         with:
+          ref: arm64
           fetch-depth: 0
 
-      - name: Ensure GitHub Release exists for tag
+      - name: Resolve tag metadata
+        id: meta
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag || '' }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            echo "Release ${TAG_NAME} already exists; skipping."
-            exit 0
+          set -euo pipefail
+          if [ -n "$INPUT_TAG" ]; then
+            TAG_NAME="$INPUT_TAG"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            TAG_NAME="$REF_NAME"
+          else
+            TAG_NAME="$(git tag -l 'arm64-v*' --sort=-creatordate | head -n 1)"
           fi
+          [ -n "$TAG_NAME" ] || { echo "No arm64-v* tag found" >&2; exit 1; }
 
           ver_rev="${TAG_NAME#arm64-v}"
           upstream_ver="${ver_rev%-*}"
           rev="${ver_rev##*-}"
 
-          commits=""
-          if git rev-parse --verify --quiet "refs/tags/${upstream_ver}" >/dev/null; then
-            commits="$(git log --no-merges --oneline "${upstream_ver}..HEAD" | sed 's/^/- /')"
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "upstream_ver=${upstream_ver}" >> "$GITHUB_OUTPUT"
+          echo "rev=${rev}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            deb_arch: amd64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            deb_arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config dpkg-dev \
+            libjack-jackd2-dev libopus-dev libasound2-dev libfreetype-dev \
+            libcurl4-openssl-dev libx11-dev libxext-dev libxinerama-dev \
+            libxrandr-dev libxcursor-dev libsystemd-dev
+
+      - name: Build SonoBus
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DCMAKE_CXX_STANDARD=17 \
+            -DCMAKE_CXX_STANDARD_REQUIRED=ON \
+            -Wno-dev
+          cmake --build build -j"$(nproc)"
+          ldd build/SonoBus_artefacts/Release/Standalone/sonobus | grep -q libsystemd
+
+      - name: Package .tar.gz and .deb
+        env:
+          TAG_NAME: ${{ needs.prepare.outputs.tag }}
+          UPSTREAM_VER: ${{ needs.prepare.outputs.upstream_ver }}
+          REV: ${{ needs.prepare.outputs.rev }}
+          ARCH: ${{ matrix.arch }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p stage/usr release-assets
+          (cd linux && ./install.sh "$PWD/../stage/usr")
+          chmod 644 stage/usr/share/applications/sonobus.desktop
+          install -Dm644 LICENSE stage/usr/share/licenses/sonobus/LICENSE
+
+          tar -C stage -czf "release-assets/sonobus-${TAG_NAME}-linux-${ARCH}.tar.gz" usr
+
+          mkdir -p deb-root/DEBIAN
+          cp -a stage/usr deb-root/
+          cat > deb-root/DEBIAN/control <<CONTROL
+          Package: sonobus
+          Version: ${UPSTREAM_VER}-${REV}
+          Section: sound
+          Priority: optional
+          Architecture: ${DEB_ARCH}
+          Maintainer: wt-5783 <wt-5783@users.noreply.github.com>
+          Depends: libasound2t64 | libasound2, libfreetype6, libopus0, libsystemd0, libx11-6, libxcursor1, libxinerama1, libxrandr2
+          Description: High-quality, low-latency peer-to-peer audio streaming (Linux tray fork)
+           Built with native systemd sd-bus StatusNotifierItem system tray and Denial scale fixes.
+          CONTROL
+          dpkg-deb --build --root-owner-group deb-root "release-assets/sonobus-${TAG_NAME}-linux-${DEB_ARCH}.deb"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonobus-assets-${{ matrix.arch }}
+          path: release-assets/
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: sonobus-assets-*
+          merge-multiple: true
+          path: dist
+
+      - name: Ensure Release exists and upload multi-arch assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.prepare.outputs.tag }}
+          UPSTREAM_VER: ${{ needs.prepare.outputs.upstream_ver }}
+          REV: ${{ needs.prepare.outputs.rev }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            commits=""
+            if git rev-parse --verify --quiet "refs/tags/${UPSTREAM_VER}" >/dev/null; then
+              commits="$(git log --no-merges --oneline "${UPSTREAM_VER}..HEAD" | sed 's/^/- /')"
+            fi
+            [ -n "$commits" ] || commits="- （无额外提交）"
+
+            notes="$(printf 'ARM64 / x86_64 维护分支发布，基于上游 [sonosaurus/sonobus %s](https://github.com/sonosaurus/sonobus/releases/tag/%s)。\n\n### 维护改动（相对上游 %s）\n%s\n' \
+              "$UPSTREAM_VER" "$UPSTREAM_VER" "$UPSTREAM_VER" "$commits")"
+
+            gh release create "$TAG_NAME" \
+              --title "SonoBus ${UPSTREAM_VER} (ARM64 #${REV})" \
+              --notes "$notes"
           fi
 
-          [ -n "$commits" ] || commits="- （无额外提交）"
-
-          notes="$(printf 'ARM64 / Denial 桌面维护分支发布，基于上游 [sonosaurus/sonobus %s](https://github.com/sonosaurus/sonobus/releases/tag/%s)。\n\n### 维护改动（相对上游 %s）\n%s\n' \
-            "$upstream_ver" "$upstream_ver" "$upstream_ver" "$commits")"
-
-          gh release create "$TAG_NAME" \
-            --title "SonoBus ${upstream_ver} (ARM64 #${rev})" \
-            --notes "$notes"
+          cd dist
+          sha256sum sonobus-*.tar.gz sonobus-*.deb > SHA256SUMS
+          gh release upload "$TAG_NAME" sonobus-*.tar.gz sonobus-*.deb SHA256SUMS --clobber
