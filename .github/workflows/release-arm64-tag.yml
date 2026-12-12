@@ -86,7 +86,8 @@ jobs:
             build-essential cmake pkg-config dpkg-dev \
             libjack-jackd2-dev libopus-dev libasound2-dev libfreetype-dev \
             libcurl4-openssl-dev libx11-dev libxext-dev libxinerama-dev \
-            libxrandr-dev libxcursor-dev libsystemd-dev
+            libxrandr-dev libxcursor-dev libxrender-dev libxcomposite-dev \
+            libfontconfig1-dev libgl-dev libglu1-mesa-dev libsystemd-dev
 
       - name: Build SonoBus
         run: |
