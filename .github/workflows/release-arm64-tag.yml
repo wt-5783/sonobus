@@ -1,4 +1,4 @@
-name: Build & Release
+name: Build & Release (ARM64/x64)
 
 on:
   push:
@@ -174,7 +174,7 @@ jobs:
               "$UPSTREAM_VER" "$UPSTREAM_VER" "$UPSTREAM_VER" "$commits")"
 
             gh release create "$TAG_NAME" \
-              --title "SonoBus ${UPSTREAM_VER} (#${REV})" \
+              --title "SonoBus ${UPSTREAM_VER} (ARM64/x64 #${REV})" \
               --notes "$notes"
           fi
 

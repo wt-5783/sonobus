@@ -198,7 +198,7 @@ cd ~/Projects/sonobus
   exit 1
 fi
 
-git tag -a "${NEW_TAG}" -m "SonoBus ${TARGET_TAG} (#${NEXT_REV})"
+git tag -a "${NEW_TAG}" -m "SonoBus ${TARGET_TAG} (ARM64/x64 #${NEXT_REV})"
 git push origin "refs/tags/${NEW_TAG}"
 
 ARM64_COMMITS="$(git log --no-merges --oneline "${TARGET_TAG}..HEAD" | sed 's/^/- /')"
@@ -212,7 +212,7 @@ ${ARM64_COMMITS:-"- （无额外提交）"}"
 if command -v gh >/dev/null 2>&1; then
   gh release create "${NEW_TAG}" \
     -R "$FORK_REPO" \
-    --title "SonoBus ${TARGET_TAG} (#${NEXT_REV})" \
+    --title "SonoBus ${TARGET_TAG} (ARM64/x64 #${NEXT_REV})" \
     --notes "$RELEASE_NOTES"
   echo "  ✔ 已发布 GitHub Release: https://github.com/${FORK_REPO}/releases/tag/${NEW_TAG}"
 else
