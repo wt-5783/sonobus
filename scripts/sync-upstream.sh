@@ -198,13 +198,11 @@ cd ~/Projects/sonobus
   exit 1
 fi
 
-git tag -a "${NEW_TAG}" -m "SonoBus ${TARGET_TAG} (ARM64/x64 #${NEXT_REV})"
+git tag -a "${NEW_TAG}" -m "SonoBus ${TARGET_TAG}-r${NEXT_REV}"
 git push origin "refs/tags/${NEW_TAG}"
 
 ARM64_COMMITS="$(git log --no-merges --oneline "${TARGET_TAG}..HEAD" | sed 's/^/- /')"
-RELEASE_NOTES="**预编译包：ARM64 (aarch64) / x86_64**
-
-基于上游 [${UPSTREAM_REPO} ${TARGET_TAG}](https://github.com/${UPSTREAM_REPO}/releases/tag/${TARGET_TAG}) 的 Linux 维护版本。
+RELEASE_NOTES="> 基于 [${UPSTREAM_REPO} ${TARGET_TAG}](https://github.com/${UPSTREAM_REPO}/releases/tag/${TARGET_TAG}) 的 Linux 维护版本，以 **ARM64 (\`aarch64\`)** 为主力测试平台，同时提供 **\`x86_64\`** 预编译包（\`.tar.gz\` / \`.deb\`）。
 
 ### 维护改动（相对上游 ${TARGET_TAG}）
 ${ARM64_COMMITS:-"- （无额外提交）"}"
@@ -212,7 +210,7 @@ ${ARM64_COMMITS:-"- （无额外提交）"}"
 if command -v gh >/dev/null 2>&1; then
   gh release create "${NEW_TAG}" \
     -R "$FORK_REPO" \
-    --title "SonoBus ${TARGET_TAG} (ARM64/x64 #${NEXT_REV})" \
+    --title "SonoBus ${TARGET_TAG}-r${NEXT_REV}" \
     --notes "$RELEASE_NOTES"
   echo "  ✔ 已发布 GitHub Release: https://github.com/${FORK_REPO}/releases/tag/${NEW_TAG}"
 else
