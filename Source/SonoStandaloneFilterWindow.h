@@ -842,12 +842,13 @@ public:
                             const AudioDeviceManager::AudioDeviceSetup* preferredSetupOptions = nullptr,
                             const Array<PluginInOuts>& constrainToConfiguration = {},
                            #if JUCE_ANDROID || JUCE_IOS
-                            bool autoOpenMidiDevices = true
+                            bool autoOpenMidiDevices = true,
                            #else
-                            bool autoOpenMidiDevices = false
+                            bool autoOpenMidiDevices = false,
                            #endif
+                            bool addToDesktopOnConstruct = true
                             )
-        : DocumentWindow (title, backgroundColour, DocumentWindow::allButtons),
+        : DocumentWindow (title, backgroundColour, DocumentWindow::allButtons, false),
           optionsButton ("Options")
     {
         
@@ -855,14 +856,12 @@ public:
        #if JUCE_IOS || JUCE_ANDROID
         setTitleBarHeight (0);
        #else
-        removeFromDesktop();
         setTitleBarButtonsRequired (DocumentWindow::minimiseButton | DocumentWindow::closeButton | DocumentWindow::maximiseButton, false);
 
         Component::addAndMakeVisible (optionsButton);
         optionsButton.addListener (this);
         optionsButton.setTriggeredOnMouseDown (true);
         setUsingNativeTitleBar(true);
-        addToDesktop();
         #endif
 
         setResizable (true, false);
@@ -904,6 +903,9 @@ public:
         {
             centreWithSize (getWidth(), getHeight());
         }
+
+        if (addToDesktopOnConstruct)
+            addToDesktop();
        #endif
         
 #if JUCE_IOS

@@ -188,7 +188,7 @@ public:
         return plugh;
     }
 
-    virtual StandaloneFilterWindow* createWindow()
+    virtual StandaloneFilterWindow* createWindow (bool addToDesktopOnConstruct = true)
     {
        #ifdef JucePlugin_PreferredChannelConfigurations
         StandalonePluginHolder::PluginInOuts channels[] = { JucePlugin_PreferredChannelConfigurations };
@@ -236,6 +236,7 @@ public:
                                           //#if JUCE_DONT_AUTO_OPEN_MIDI_DEVICES_ON_MOBILE
                                            , false
                                           //#endif
+                                           , addToDesktopOnConstruct
                                            );
 
         // if we got here, we didn't crash on initialization!
@@ -502,35 +503,39 @@ public:
 #endif
 
         if (!doHeadless) {
-            mainWindow.reset (createWindow());
+            bool startHidden = false;
+#if JUCE_LINUX && defined (SONOBUS_USE_LINUX_TRAY)
+            if (!doNoTray) {
+                setupLinuxTray();
+                if (linuxTray != nullptr) {
+                    if (doStartHidden)
+                        startHidden = true;
+                    else if (linuxTray->isTrayAvailable())
+                        startHidden = (!doShowWindow && cmdlineArgUrl.isEmpty());
+                }
+            }
+#endif
+
+            mainWindow.reset (createWindow (!startHidden));
 
 #if JUCE_STANDALONE_FILTER_WINDOW_USE_KIOSK_MODE
             Desktop::getInstance().setKioskModeComponent (mainWindow.get(), false);
 #endif
 
-            bool startHidden = false;
 #if JUCE_LINUX && defined (SONOBUS_USE_LINUX_TRAY)
-            if (!doNoTray) {
-                setupLinuxTray();
-                if (linuxTray != nullptr && linuxTray->isTrayAvailable()) {
-                    startHidden = doStartHidden || (!doShowWindow && cmdlineArgUrl.isEmpty());
-                    mainWindow->onCloseButtonPressed = [this]() -> bool {
-                        if (linuxTray != nullptr && linuxTray->isTrayAvailable()) {
-                            hideMainWindowToTray();
-                            return true;
-                        }
-                        return false;
-                    };
-                }
+            if (linuxTray != nullptr) {
+                mainWindow->onCloseButtonPressed = [this]() -> bool {
+                    if (linuxTray != nullptr && linuxTray->isTrayAvailable()) {
+                        hideMainWindowToTray();
+                        return true;
+                    }
+                    return false;
+                };
             }
 #endif
 
-            mainWindow->setVisible (!startHidden);
-            if (startHidden) {
-                if (auto* peer = mainWindow->getPeer())
-                    peer->setVisible (false);
-            }
-            else {
+            if (!startHidden) {
+                mainWindow->setVisible (true);
                 Desktop::getInstance().setScreenSaverEnabled (false);
             }
 
@@ -809,6 +814,8 @@ public:
     {
         if (mainWindow == nullptr)
             return;
+        if (! mainWindow->isOnDesktop())
+            mainWindow->addToDesktop();
         if (mainWindow->isMinimised())
             mainWindow->setMinimised (false);
         mainWindow->setVisible (true);
@@ -823,6 +830,8 @@ public:
             return;
         saveStandaloneState();
         mainWindow->setVisible (false);
+        if (auto* peer = mainWindow->getPeer())
+            peer->setVisible (false);
         Desktop::getInstance().setScreenSaverEnabled (true);
         syncLinuxTrayState();
     }
@@ -952,6 +961,9 @@ public:
                 if (sonoproc->hasEditor()) {
                     if (auto * sonoeditor = dynamic_cast<SonobusAudioProcessorEditor*>(sonoproc->createEditorIfNeeded())) {
                         sonoeditor->handleURL(url.toString(true));
+                        if (! mainWindow->isOnDesktop())
+                            mainWindow->addToDesktop();
+                        mainWindow->setVisible(true);
                         mainWindow->toFront(true);
                     }
                 }
@@ -969,6 +981,9 @@ public:
                 if (sonoproc->hasEditor()) {
                     if (auto * sonoeditor = dynamic_cast<SonobusAudioProcessorEditor*>(sonoproc->createEditorIfNeeded())) {
                         sonoeditor->handleURL(url);
+                        if (! mainWindow->isOnDesktop())
+                            mainWindow->addToDesktop();
+                        mainWindow->setVisible(true);
                         mainWindow->toFront(true);
                     }
                 }

@@ -147,7 +147,8 @@ void TopLevelWindow::recreateDesktopWindow()
     if (isOnDesktop())
     {
         Component::addToDesktop (getDesktopWindowStyleFlags());
-        toFront (true);
+        if (isVisible())
+            toFront (true);
     }
 }
 
